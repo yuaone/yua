@@ -60,6 +60,8 @@ def event(name, **kw):
 
 if not CFG["LOCAL_MODEL"]:
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "peft>=0.13", "sentencepiece"], check=False)
+    # Kaggle 기본 torchao(0.10)가 최신 peft 와 안 맞아 LoRA 만들 때 ImportError (2026-12-14 실측) — 안 쓰니 지움
+    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
     subprocess.run(["bash", "-c", "nvidia-smi --query-gpu=name,memory.total --format=csv; df -h /tmp /kaggle/working | tail -2; free -g | head -2"])
 
 import torch  # noqa: E402

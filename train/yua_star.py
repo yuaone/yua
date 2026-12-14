@@ -283,6 +283,10 @@ def cmd_loop(a):
     left = lambda: a.total_h * 3600 - (time.time() - T0)  # noqa: E731
     py = sys.executable
     me = os.path.abspath(__file__)
+    if os.path.exists("/kaggle"):
+        subprocess.run([py, "-m", "pip", "install", "-q", "peft>=0.13", "sentencepiece"], check=False)
+        # Kaggle 기본 torchao(0.10)가 최신 peft 와 충돌 (LoRA 만들 때 ImportError) — 안 쓰니 지움
+        subprocess.run([py, "-m", "pip", "uninstall", "-y", "-q", "torchao"], check=False)
 
     # 1) 모델 · vLLM
     if os.path.isdir(a.model):
