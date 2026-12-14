@@ -169,15 +169,18 @@ YUA has exactly the Mixtral architecture (it was trained with MaxText's `mixtral
 **standard Mixtral format** — plain `transformers`, vLLM, llama.cpp and Ollama load it with no custom code.
 `tools/test_mixtral_parity.py` checks YUA ↔ Mixtral logits on the real weights (max diff 1.7e-6, top-1 100%).
 
-> Mixtral-format and GGUF uploads to Hugging Face are pending. Until then, convert locally:
-> `yua export mixtral <YUA-HF dir> yua-mixtral` (the original repo below still loads with `trust_remote_code=True`).
+| Repo | Format |
+|:---|:---|
+| [`jungwon-ai/YUA-MoE-9.45B-step27500-mixtral`](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500-mixtral) | Mixtral, fp16/bf16 safetensors (18.9 GB) |
+| [`jungwon-ai/YUA-MoE-9.45B-step27500-GGUF`](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500-GGUF) | GGUF Q4_K_M (6.0 GB) + Ollama `Modelfile` |
+| [`jungwon-ai/YUA-MoE-9.45B-step27500`](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500) | original YUA format (`trust_remote_code=True`) |
 
 ### transformers
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-path = "yua-mixtral"   # or the Hugging Face repo once uploaded
+path = "jungwon-ai/YUA-MoE-9.45B-step27500-mixtral"
 tok = AutoTokenizer.from_pretrained(path, use_fast=False)   # use_fast=False: exact SentencePiece normalization
 model = AutoModelForCausalLM.from_pretrained(path, dtype="auto", device_map="auto")
 
@@ -194,8 +197,8 @@ The base model (step 27,500) is not chat-tuned yet; chat-format fine-tuning is i
 
 ```bash
 pip install -e .
-yua chat --model yua-mixtral                       # interactive chat
-yua eval --model yua-mixtral --data eval_math.jsonl  # math accuracy, answers graded by code
+yua chat                                           # interactive chat (default: the Mixtral repo)
+yua eval --data eval_math.jsonl                    # math accuracy, answers graded by code
 yua export mixtral <YUA-HF dir> yua-mixtral
 yua export gguf yua-mixtral yua-q4_k_m.gguf --llama-cpp ~/llama.cpp --quant Q4_K_M
 ```
@@ -203,8 +206,9 @@ yua export gguf yua-mixtral yua-q4_k_m.gguf --llama-cpp ~/llama.cpp --quant Q4_K
 ### llama.cpp / Ollama (tested on CPU)
 
 ```bash
-yua export gguf yua-mixtral yua-q4_k_m.gguf --llama-cpp ~/llama.cpp   # 6.0 GB
-./llama-cli -m yua-q4_k_m.gguf -cnv          # chat template is embedded in the GGUF
+huggingface-cli download jungwon-ai/YUA-MoE-9.45B-step27500-GGUF --local-dir yua-gguf
+./llama-completion -m yua-gguf/YUA-MoE-9.45B-step27500-Q4_K_M.gguf -p " The capital of France is" -n 64
+# Ollama: cd yua-gguf && ollama create yua -f Modelfile && ollama run yua
 ```
 
 | GGUF | Size | Perplexity on held-out chat text | Speed (4 CPU cores) |
@@ -347,11 +351,11 @@ YUA MoE 9.45B supports LoRA, QLoRA, and full SFT fine-tuning. See the **[Fine-Tu
 |:---|:---|
 | transformers (Mixtral format) | ✅ tested — logits match the original YUA code |
 | llama.cpp / GGUF | ✅ tested on CPU (see Quick Start) |
-| Ollama | uses the same GGUF (`FROM ./yua-q4_k_m.gguf`), not yet published |
+| Ollama | `Modelfile` in the GGUF repo (base model: plain completion template) |
 | vLLM | Mixtral is supported; use `--tokenizer-mode slow`. Not yet tested on GPU |
 
 ```bash
-vllm serve yua-mixtral --tokenizer-mode slow --dtype float16   # OpenAI-compatible server (untested)
+vllm serve jungwon-ai/YUA-MoE-9.45B-step27500-mixtral --tokenizer-mode slow --dtype float16   # untested
 ```
 
 ---
@@ -368,6 +372,12 @@ vllm serve yua-mixtral --tokenizer-mode slow --dtype float16   # OpenAI-compatib
 
 On start it self-checks: batched == single generation, its loss == the model's loss, training tokens == inference tokens
 == the original SentencePiece tokenizer; any mismatch stops the run before GPU time is spent.
+
+`train/yua_star.py` — faster STaR loop: **vLLM** samples/evaluates (token ids in, token ids out, so the engine's tokenizer
+never matters), PyTorch trains the LoRA, the LoRA is merged for the next round. Each phase runs as its own process so they
+don't share GPU memory; vLLM is installed in a separate venv, and if it fails the same step falls back to HF `generate`.
+LoRA adapters trained on the original YUA format are converted to Mixtral names automatically
+(`train/test_star_local.py` checks YUA+LoRA == Mixtral+converted LoRA == merged model).
 
 ```bash
 python train/prep_data.py <sft_data dir> kaggle_data     # → train_sft / star_pool / eval_math + yuamath.py
