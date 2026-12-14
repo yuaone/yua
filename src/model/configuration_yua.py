@@ -13,7 +13,7 @@ class YuaConfig(PretrainedConfig):
 
     def __init__(
         self,
-        vocab_size: int = 128008,
+        vocab_size: int = 128000,
         hidden_size: int = 2048,
         intermediate_size: int = 5461,
         num_hidden_layers: int = 32,
@@ -25,7 +25,7 @@ class YuaConfig(PretrainedConfig):
         rms_norm_eps: float = 1e-5,
         hidden_act: str = "silu",
         tie_word_embeddings: bool = False,
-        use_qk_norm: bool = True,
+        use_qk_norm: bool = False,
         # MoE
         num_dense_layers: int = 0,
         num_experts_per_tok: int = 2,

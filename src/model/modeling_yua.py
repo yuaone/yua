@@ -30,6 +30,11 @@ from transformers.modeling_outputs import (
 
 from .configuration_yua import YuaConfig
 
+try:  # 최신 transformers 의 캐시 객체 (DynamicCache). 없으면 예전 튜플 캐시만.
+    from transformers.cache_utils import Cache as _Cache, DynamicCache as _DynamicCache
+except ImportError:  # pragma: no cover
+    _Cache = _DynamicCache = None
+
 
 # ============================================================
 # Basic Modules
@@ -127,8 +132,17 @@ class YuaAttention(nn.Module):
             q = self.q_norm(q)
             k = self.k_norm(k)
 
+        is_cache_obj = _Cache is not None and isinstance(past_key_value, _Cache)
+        if is_cache_obj:
+            past_len = past_key_value.get_seq_length(self.layer_idx)
+        elif past_key_value is not None:
+            past_len = past_key_value[0].shape[2]
+        else:
+            past_len = 0
+
         if position_ids is None:
-            position_ids = torch.arange(seq_len, device=hidden_states.device).unsqueeze(0)
+            # 캐시 생성 땐 이어지는 위치부터 (예전엔 매 토큰 0 으로 리셋 → RoPE 가 틀려 생성이 깨짐)
+            position_ids = torch.arange(past_len, past_len + seq_len, device=hidden_states.device).unsqueeze(0)
 
         cos, sin = self.rotary_emb(hidden_states, position_ids)  # (batch, seq, dim)
         cos = cos.unsqueeze(1)  # (batch, 1, seq, dim)
@@ -136,31 +150,36 @@ class YuaAttention(nn.Module):
         q = (q * cos) + (rotate_half(q) * sin)
         k = (k * cos) + (rotate_half(k) * sin)
 
-        if past_key_value is not None:
-            k = torch.cat([past_key_value[0], k], dim=2)
-            v = torch.cat([past_key_value[1], v], dim=2)
-
-        new_kv = (k, v) if use_cache else None
+        if is_cache_obj:                       # transformers Cache(DynamicCache 등) — 최신 generate() 경로
+            k, v = past_key_value.update(k, v, self.layer_idx)
+            new_kv = past_key_value
+        else:                                  # 예전 튜플 캐시
+            if past_key_value is not None:
+                k = torch.cat([past_key_value[0], k], dim=2)
+                v = torch.cat([past_key_value[1], v], dim=2)
+            new_kv = (k, v) if use_cache else None
 
         # GQA: repeat KV heads
         if self.num_kv_groups > 1:
             k = k.repeat_interleave(self.num_kv_groups, dim=1)
             v = v.repeat_interleave(self.num_kv_groups, dim=1)
 
-        # Scaled dot-product attention
-        is_causal = attention_mask is None and past_key_value is None
-        sdpa_mask = None
-        if attention_mask is not None and attention_mask.dim() == 2:
-            # Convert (batch, kv_len) padding mask to (batch, 1, 1, kv_len) float mask
-            sdpa_mask = (1.0 - attention_mask[:, None, None, :].to(q.dtype)) * torch.finfo(q.dtype).min
-        elif attention_mask is not None:
+        # 마스크: 항상 인과(미래 금지) + 패딩. (예전엔 attention_mask 를 주면 인과 마스크가 꺼져
+        # 프롬프트 전체를 미리 보고 계산했음 — tokenizer/generate 는 항상 attention_mask 를 줌)
+        kv_len = k.shape[2]
+        if attention_mask is not None and attention_mask.dim() == 4:
             sdpa_mask = attention_mask
+        else:
+            sdpa_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=q.device).tril(kv_len - seq_len)
+            sdpa_mask = sdpa_mask[None, None]
+            if attention_mask is not None:
+                sdpa_mask = sdpa_mask & attention_mask[:, None, None, -kv_len:].bool()
+                # 패딩 자리(쿼리)가 전부 막혀 NaN 이 되지 않게 자기 자신은 허용
+                eye = torch.zeros(seq_len, kv_len, dtype=torch.bool, device=q.device)
+                eye[torch.arange(seq_len), torch.arange(kv_len - seq_len, kv_len)] = True
+                sdpa_mask = sdpa_mask | eye[None, None]
 
-        attn_output = F.scaled_dot_product_attention(
-            q, k, v,
-            attn_mask=sdpa_mask,
-            is_causal=is_causal,
-        )
+        attn_output = F.scaled_dot_product_attention(q, k, v, attn_mask=sdpa_mask)
 
         attn_output = attn_output.transpose(1, 2).contiguous().view(bsz, seq_len, -1)
         attn_output = self.o_proj(attn_output)
@@ -322,7 +341,7 @@ class YuaPreTrainedModel(PreTrainedModel):
     supports_gradient_checkpointing = True
     _no_split_modules = ["YuaDecoderLayer"]
     _supports_sdpa = True
-    _supports_cache_class = False
+    _supports_cache_class = True
 
     def _init_weights(self, module: nn.Module):
         std = 0.02
@@ -359,10 +378,16 @@ class YuaModel(YuaPreTrainedModel):
         hidden_states = self.embed_tokens(input_ids)
 
         use_cache = use_cache if use_cache is not None else self.config.use_cache if hasattr(self.config, 'use_cache') else False
-        next_cache = [] if use_cache else None
+        cache_obj = _Cache is not None and isinstance(past_key_values, _Cache)
+        if use_cache and past_key_values is None and _DynamicCache is not None:
+            past_key_values, cache_obj = _DynamicCache(), True
+        next_cache = [] if (use_cache and not cache_obj) else None
 
         for idx, layer in enumerate(self.layers):
-            past_kv = past_key_values[idx] if past_key_values is not None else None
+            if cache_obj:
+                past_kv = past_key_values
+            else:
+                past_kv = past_key_values[idx] if past_key_values is not None else None
 
             if self.gradient_checkpointing and self.training:
                 hidden_states, present_kv = torch.utils.checkpoint.checkpoint(
@@ -374,14 +399,14 @@ class YuaModel(YuaPreTrainedModel):
                     hidden_states, attention_mask, position_ids, past_kv, use_cache
                 )
 
-            if use_cache:
+            if use_cache and not cache_obj:
                 next_cache.append(present_kv)
 
         hidden_states = self.norm(hidden_states)
 
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            past_key_values=next_cache if use_cache else None,
+            past_key_values=(past_key_values if cache_obj else next_cache) if use_cache else None,
         )
 
 
@@ -473,15 +498,22 @@ class YuaForCausalLM(YuaPreTrainedModel):
         attention_mask: Optional[torch.Tensor] = None,
         **kwargs,
     ):
+        past_len = 0
         if past_key_values is not None:
-            input_ids = input_ids[:, -1:]
+            if _Cache is not None and isinstance(past_key_values, _Cache):
+                past_len = past_key_values.get_seq_length()
+            elif len(past_key_values) > 0 and past_key_values[0] is not None:
+                past_len = past_key_values[0][0].shape[2]
+        if past_len > 0:            # 이미 계산한 앞부분은 빼고 새 토큰만 (빈 캐시면 프롬프트 전체)
+            input_ids = input_ids[:, past_len:]
+        else:
+            past_key_values = past_key_values if (_Cache is not None and isinstance(past_key_values, _Cache)) else None
 
         position_ids = None
         if attention_mask is not None:
             position_ids = attention_mask.long().cumsum(-1) - 1
             position_ids.masked_fill_(attention_mask == 0, 1)
-            if past_key_values is not None:
-                position_ids = position_ids[:, -1:]
+            position_ids = position_ids[:, -input_ids.shape[1]:]
 
         return {
             "input_ids": input_ids,

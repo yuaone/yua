@@ -109,6 +109,9 @@ def convert(ckpt_path: str, output_path: str, cfg: dict, dtype_str: str = "bf16"
         # --- Attention ---
         # Q: (d_model, layers, heads, head_dim) → slice layer → reshape → transpose
         q = params["decoder.layers.self_attention.query.kernel"][:, i, :, :]  # (d, H, HD)
+        # MaxText 는 1/sqrt(head_dim) 을 쿼리 가중치에 녹여 학습(실행 땐 안 나눔). HF 는 실행 때 나누므로 ×sqrt(HD).
+        # 이게 빠지면 어텐션이 8배 흐려져 출력이 깨짐 (PPL 160~200 → 고치면 ~12, tools/yua_eval_local.py).
+        q = q * np.sqrt(HD)
         q = q.reshape(d, H * HD).T  # (H*HD, d) = (2048, 2048)
         hf[f"{prefix}.self_attn.q_proj.weight"] = to_torch(q)
 
