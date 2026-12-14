@@ -99,6 +99,18 @@ for p in model.parameters():
     p.requires_grad_(False)
 sp = spm.SentencePieceProcessor(model_file=os.path.join(PATH, "tokenizer.model"))
 IM_S, IM_E, EOS, PAD = 4, 5, 2, 3
+STOP = (IM_E, EOS, 0, 1, PAD, IM_S)   # 이 중 하나가 나오면 그 답은 끝
+
+# <|im_start|>·<|im_end|> 는 사전학습 때 한 번도 정답으로 안 나와서, 출력 줄(lm_head)이 <unk>·<s>·<pad> 와
+# 방향·크기가 똑같다 (코사인 1.0). 그대로 두면 im_end 를 내야 할 때 5개가 동점 → 멈추지 못하고 계속 씀.
+# LoRA 는 lm_head 를 안 건드리니, 학습된 </s> 출력 줄을 im_end 에 복사해 '끝' 으로 시작하게 한다.
+def fix_im_end(m):
+    with torch.no_grad():
+        h = m.get_output_embeddings().weight
+        h[IM_E] = h[EOS]
+
+
+fix_im_end(model)
 
 prev = CFG["PREV"] or next(iter(sorted(glob.glob("/kaggle/input/**/adapter/adapter_config.json", recursive=True))), "")
 if prev:
@@ -200,7 +212,8 @@ def generate(prompts, max_new, temp=0.0, stop_text=None):
             for j in range(len(P)):
                 if not done[j]:
                     gen[j].append(int(nxt[j]))
-            done |= (nxt == IM_E) | (nxt == EOS)
+            for s in STOP:
+                done |= nxt == s
             if stop_text and step % 16 == 15:
                 for j in range(len(P)):
                     if not done[j] and stop_text in sp.Decode(gen[j]):
@@ -210,7 +223,8 @@ def generate(prompts, max_new, temp=0.0, stop_text=None):
             x = nxt[:, None]
             am = torch.cat([am, torch.ones_like(am[:, :1])], 1)
         for j, i in enumerate(idx):
-            t = sp.Decode([g for g in gen[j] if g not in (IM_E, EOS, PAD)])
+            cut = next((k for k, g in enumerate(gen[j]) if g in STOP), len(gen[j]))
+            t = sp.Decode(gen[j][:cut])
             if stop_text and stop_text in t:
                 t = t.split(stop_text)[0]
             outs[i] = t
@@ -222,7 +236,7 @@ def evaluate(tag, fewshot=False):
     rows = EVAL[:CFG["EVAL_N"]]
     if fewshot:
         prompts = [fewshot_prompt(r["question"], r["lang"]) for r in rows]
-        outs = generate(prompts, CFG["EVAL_MAXNEW"], 0.0, stop_text="\nQuestion:")
+        outs = generate(prompts, CFG["EVAL_MAXNEW"], 0.0, stop_text="Question:")  # 줄바꿈은 공백으로 바뀌어 나옴
     else:
         outs = generate([chat_prompt(r["question"]) for r in rows], CFG["EVAL_MAXNEW"], 0.0)
     ok = [M.grade(o, M.parse_number(r["gold"])) for o, r in zip(outs, rows)]

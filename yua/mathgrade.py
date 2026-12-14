@@ -10,16 +10,27 @@ _FRAC = re.compile(r"\\[dt]?frac\{\s*(-?[\d.]+)\s*\}\{\s*(-?[\d.]+)\s*\}")
 _NUM = re.compile(r"-?\d+(?:\.\d+)?(?:\s*/\s*-?\d+(?:\.\d+)?)?")
 
 
+# 새 질문·새 대화가 시작되는 자리 (모델이 멈추지 않고 이어 쓴 부분은 버림).
+# 이 토크나이저는 줄바꿈을 공백으로 바꾸므로 "\nQuestion:" 이 아니라 "Question:" 으로 찾는다.
+_TURN = re.compile(r"Question:|질문:|<\|im_|⁇")
+# 정답 줄 끝: 줄바꿈(있다면)·두 칸 이상 공백·새 질문
+_ANS_END = re.compile(r"\n|\s{2,}|Question:|질문:|<\|im_|⁇")
+
+
 def answer_text(text: str):
-    """마지막 정답 표시 뒤 글자 (없으면 None)."""
+    """정답 표시 뒤 글자 (없으면 None). 이어 쓴 새 질문은 보기 전에 잘라 냄."""
+    m = _TURN.search(text)
+    if m:
+        text = text[:m.start()]
     best = None
-    for m in MARKERS:
-        i = text.rfind(m)
+    for mk in MARKERS:
+        i = text.rfind(mk)
         if i >= 0 and (best is None or i > best[0]):
-            best = (i, m)
+            best = (i, mk)
     if best is None:
         return None
-    return text[best[0] + len(best[1]):].strip().splitlines()[0] if text[best[0] + len(best[1]):].strip() else ""
+    tail = text[best[0] + len(best[1]):].strip()
+    return _ANS_END.split(tail, 1)[0].strip()
 
 
 def parse_number(ans: str):

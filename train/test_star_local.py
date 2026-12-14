@@ -71,8 +71,11 @@ def main():
                        capture_output=True)
         with torch.no_grad():
             c = MixtralForCausalLM.from_pretrained(str(td / "merged"), torch_dtype=torch.float32)(input_ids=ids).logits
-        d2 = (a - c).abs().max().item()
-        check("[1] 합친 모델 == LoRA 붙인 모델", d2 < 1e-3, f"차이 {d2:.1e}")
+        keep = [i for i in range(a.shape[-1]) if i != S.IM_E]   # im_end 줄은 합칠 때 </s> 로 고침 (fix_im_end)
+        d2 = (a[..., keep] - c[..., keep]).abs().max().item()
+        check("[1] 합친 모델 == LoRA 붙인 모델 (im_end 빼고)", d2 < 1e-3, f"차이 {d2:.1e}")
+        d3 = (c[..., S.IM_E] - c[..., S.EOS]).abs().max().item()
+        check("[1] 합친 모델의 im_end == </s> (멈출 수 있음)", d3 < 1e-5, f"차이 {d3:.1e}")
 
         tok = S.Tok(str(td / "mix"))
         from transformers import AutoTokenizer

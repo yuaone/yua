@@ -28,6 +28,16 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IM_S, IM_E, EOS, PAD = 4, 5, 2, 3
+STOP = [IM_E, EOS, 0, 1, PAD, IM_S]   # 이 중 하나가 나오면 그 답은 끝
+
+
+def fix_im_end(m):
+    """<|im_end|> 출력 줄이 <unk>·<s>·<pad>·<|im_start|> 와 똑같다(사전학습 때 정답으로 한 번도 안 나옴).
+    학습된 </s> 줄을 복사해 '끝' 이 되게 한다 — 학습·합치기 둘 다 (합친 모델에 그대로 저장됨)."""
+    import torch
+    with torch.no_grad():
+        h = m.get_output_embeddings().weight
+        h[IM_E] = h[EOS]
 
 
 def log(*a):
@@ -70,7 +80,7 @@ class Tok:
         return ctx + body, [-100] * len(ctx) + body
 
     def dec(self, ids):
-        return self.sp.Decode([i for i in ids if i not in (IM_E, EOS, PAD)])
+        return self.sp.Decode([i for i in ids if i not in STOP])
 
 
 # ---------------------------------------------------------------- gen: 토큰 번호 → 토큰 번호
@@ -83,7 +93,7 @@ def cmd_gen(a):
             llm = LLM(model=a.model, dtype="float16", tensor_parallel_size=a.tp, max_model_len=a.max_len,
                       gpu_memory_utilization=0.88, enforce_eager=True, skip_tokenizer_init=True, seed=a.seed)
             sp = SamplingParams(n=a.n, temperature=a.temp, top_p=1.0, max_tokens=a.max_new,
-                                stop_token_ids=[IM_E, EOS], detokenize=False, seed=a.seed)
+                                stop_token_ids=STOP, detokenize=False, seed=a.seed)
             res = llm.generate([{"prompt_token_ids": r["ids"]} for r in rows], sp)
             outs = [[list(o.token_ids) for o in r.outputs] for r in res]
         except Exception as e:  # noqa: BLE001
@@ -116,7 +126,7 @@ def hf_generate(a, rows):
         for j, p in enumerate(P):
             x[j, L - len(p):] = torch.tensor(p)
             am[j, L - len(p):] = 1
-        kwargs = dict(max_new_tokens=a.max_new, pad_token_id=PAD, eos_token_id=[IM_E, EOS],
+        kwargs = dict(max_new_tokens=a.max_new, pad_token_id=PAD, eos_token_id=STOP,
                       repetition_penalty=1.0)
         kwargs.update(do_sample=True, temperature=a.temp, top_p=1.0) if a.temp > 0 else kwargs.update(do_sample=False)
         with torch.no_grad():
@@ -124,7 +134,7 @@ def hf_generate(a, rows):
         for j, i in enumerate(idx):
             for k in range(a.n):
                 ids = y[j * a.n + k]
-                cut = next((t for t, v in enumerate(ids) if v in (IM_E, EOS)), len(ids))
+                cut = next((t for t, v in enumerate(ids) if v in STOP), len(ids))
                 out[i].append(ids[:cut])
     del g
     return out
@@ -143,6 +153,7 @@ def cmd_train(a):
     kw = {"torch_dtype": torch.float16, "device_map": "auto", "max_memory": {0: "9800MiB", 1: "11GiB"}} if cuda \
         else {"torch_dtype": torch.float32}
     m = AutoModelForCausalLM.from_pretrained(a.model, **kw)
+    fix_im_end(m)
     for p in m.parameters():
         p.requires_grad_(False)
     if a.adapter and os.path.exists(os.path.join(a.adapter, "adapter_config.json")):
@@ -226,6 +237,7 @@ def cmd_merge(a):
     from transformers import AutoModelForCausalLM
     kw = {"torch_dtype": torch.float16, "device_map": "auto"} if torch.cuda.is_available() else {"torch_dtype": torch.float32}
     m = AutoModelForCausalLM.from_pretrained(a.model, **kw)
+    fix_im_end(m)
     m = PeftModel.from_pretrained(m, a.adapter).merge_and_unload()
     if os.path.exists(a.out):
         shutil.rmtree(a.out)
