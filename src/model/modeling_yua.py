@@ -10,7 +10,7 @@ Supports:
 Usage:
     from transformers import AutoModelForCausalLM
     model = AutoModelForCausalLM.from_pretrained(
-        "jungwon-ai/YUA-MoE-9.45B",
+        "jungwon-ai/YUA-MoE-9.45B-step27500",
         trust_remote_code=True,
         torch_dtype=torch.bfloat16,
     )

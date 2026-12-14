@@ -11,10 +11,10 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![JAX](https://img.shields.io/badge/JAX-TPU_Optimized-red.svg)](https://github.com/jax-ml/jax)
-[![Training](https://img.shields.io/badge/Training-In_Progress-brightgreen.svg)](#training-status)
-[![HuggingFace](https://img.shields.io/badge/🤗_HuggingFace-YUA--MoE--9.45B-yellow.svg)](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B)
+[![Weights](https://img.shields.io/badge/Weights-step_27.5K_released-brightgreen.svg)](#training-status)
+[![HuggingFace](https://img.shields.io/badge/🤗_HuggingFace-YUA--MoE--9.45B--step27500-yellow.svg)](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500)
 
-[HuggingFace](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B) · [Model Card](docs/MODEL_CARD.md) · [Fine-Tuning Guide](docs/FINE_TUNING_GUIDE.md) · [Blog](https://medium.com/@dmsal020813/i-quit-waiting-for-gpt-and-built-my-own-llm-73a431fedfad) · [Training Logs](https://storage.googleapis.com/yua-data-v1/reports/training_log_moe_full.csv)
+[HuggingFace](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500) · [Model Card](docs/MODEL_CARD.md) · [Fine-Tuning Guide](docs/FINE_TUNING_GUIDE.md) · [Blog](https://medium.com/@dmsal020813/i-quit-waiting-for-gpt-and-built-my-own-llm-73a431fedfad)
 
 </div>
 
@@ -136,37 +136,30 @@ Result: 3.4× more capacity at same compute cost
 
 ## Training Status
 
-> 🟢 **Training in progress** — updated live
+> ✅ **Pretraining stopped at MoE step 27,500** (TPU Research Cloud allocation ended). Weights released: [`jungwon-ai/YUA-MoE-9.45B-step27500`](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500)
 
 | Metric | Value |
 |:---|:---|
-| **Current Step** | ~14.8K / 511K (MoE phase) |
-| **Epoch Progress** | 2.9% MoE + 80K dense prior |
-| **Loss** | avg 2.07, trending down |
-| **Tokens Seen** | ~3.9B MoE + 42B dense prior |
+| **Final Step** | 27,500 (MoE phase) |
+| **Loss** | ≈2.0 at stop |
+| **Tokens Seen** | ~7B MoE + 42B dense prior |
 | **Step Time** | 7.89 sec |
 | **Throughput** | 66,400 tokens/sec |
 | **TFLOP/s** | 71.8 per device |
-| **Uptime** | Stable, zero OOM |
 | **Method** | Drop-Upcycling (ICLR 2025) from 1.93B dense |
-| **ETA (1 epoch)** | ~May 1, 2026 |
 
-### Loss Curve
+Sanity-check perplexity (no BOS, `tools/yua_eval_local.py`): **11.6 overall** — code 2.2 · Japanese 5.6 · English 13.7 · Korean news 27.2.
 
-```
-Loss
-12 |*
-   |  *
- 8 |    *
-   |      *
- 4 |        * * *
-   |              * * * * * * *
- 2 |                            * * * * * * * *
-   |____________________________________________
-   0    5K   10K   15K   20K   25K   30K   35K   Step
-```
+### Why earlier exports produced garbled text (fixed)
 
-Live CSV: [`training_log_moe_full.csv`](https://storage.googleapis.com/yua-data-v1/reports/training_log_moe_full.csv)
+The checkpoints were fine — the MaxText → HF conversion was not:
+
+1. **Query scaling** — MaxText folds `1/sqrt(head_dim)` into the query kernel; HF attention divides at runtime. Export must multiply `q_proj` by `sqrt(64)=8` (exact in bf16). Missing it: PPL 160–200 → fixed: 11.6.
+2. **No QK-Norm** — `use_qk_norm: true` is ignored by MaxText's `mixtral` decoder block; the checkpoint has no query/key norm. Turning it on at inference: PPL 43–55.
+3. **Vocab 128,000** (not 128,008).
+4. `modeling_yua.py`: causal mask kept when `attention_mask` is passed; correct RoPE positions with KV cache; works with `generate()`/`DynamicCache`.
+
+Tools: `tools/dl_maxtext_local.py` (download), `tools/export_hf_from_local.py` (export), `tools/test_hf_parity.py` (HF vs MaxText-semantics parity, 2e-6).
 
 ---
 
@@ -178,8 +171,8 @@ Live CSV: [`training_log_moe_full.csv`](https://storage.googleapis.com/yua-data-
 from transformers import AutoModelForCausalLM, AutoTokenizer
 import torch
 
-model_name = "jungwon-ai/YUA-MoE-9.45B"
-tokenizer = AutoTokenizer.from_pretrained(model_name)
+model_name = "jungwon-ai/YUA-MoE-9.45B-step27500"
+tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=False)  # exact SentencePiece, no BOS
 model = AutoModelForCausalLM.from_pretrained(
     model_name,
     trust_remote_code=True,
@@ -334,16 +327,16 @@ YUA MoE 9.45B supports LoRA, QLoRA, and full SFT fine-tuning. See the **[Fine-Tu
 
 ---
 
-## Inference Options (coming after SFT — May 2026)
+## Inference Options
 
-> Model weights will be available on HuggingFace after SFT completion. The examples below show planned usage.
+> Base-model weights (step 27,500) are on HuggingFace. vLLM/Ollama/GGUF below are not yet tested.
 
 ### vLLM (planned)
 
 ```python
 from vllm import LLM, SamplingParams
 
-llm = LLM(model="jungwon-ai/YUA-MoE-9.45B", trust_remote_code=True, dtype="bfloat16", tensor_parallel_size=1)
+llm = LLM(model="jungwon-ai/YUA-MoE-9.45B-step27500", trust_remote_code=True, dtype="bfloat16", tensor_parallel_size=1)
 params = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=256)
 outputs = llm.generate(["인공지능의 미래는"], params)
 print(outputs[0].outputs[0].text)
@@ -367,7 +360,7 @@ ollama run yua-moe-9b
 
 ## Benchmarks
 
-> ⏳ Evaluation in progress after 1 epoch completion (~April 17).
+> Full benchmarks not run yet. See the sanity-check perplexity in [Training Status](#training-status).
 
 | Benchmark | Metric | YUA MoE 9.45B | OLMoE 7B | Phi-2 2.7B |
 |:---|:---|:---:|:---:|:---:|
@@ -384,7 +377,7 @@ ollama run yua-moe-9b
 ```mermaid
 graph LR
     A["YUA 125M<br/>Dense<br/>✅ Complete"] --> B["YUA 1.3B<br/>Dense<br/>✅ Complete"]
-    B --> C["YUA MoE 9.45B<br/>8 experts, top-2<br/>🔄 Training"]
+    B --> C["YUA MoE 9.45B<br/>8 experts, top-2<br/>✅ Base released (27.5K)"]
     C --> D["YUA MoE 26B<br/>32 experts, top-4<br/>+ Shared Expert<br/>📋 Planned"]
     D --> E["YUA MoE 70B<br/>128 experts, top-8<br/>📋 Planned"]
     
@@ -442,11 +435,9 @@ Everything is open:
 |:---|:---|
 | Training code | This repo |
 | Training config | `configs/maxtext_yua_7b_moe.yml` |
-| Training logs (per-step) | [GCS CSV](https://storage.googleapis.com/yua-data-v1/reports/training_log_moe_full.csv) |
-| Checkpoints | `gs://yua-data-v1/maxtext_moe/` |
-| Data shards | `gs://yua-data-v1/maxtext_shards_text/` |
-| Tokenizer | `gs://yua-data-v1/tokenizer/yua_128k_v2.model` |
-| Raw data | `gs://yua-data-v1/raw/` (987 GB) |
+| Weights (HF, bf16) | [`jungwon-ai/YUA-MoE-9.45B-step27500`](https://huggingface.co/jungwon-ai/YUA-MoE-9.45B-step27500) |
+| Tokenizer | `yua_128k_v2` (included in the HF repo as `tokenizer.model`) |
+| Raw data / GCS checkpoints | Archived (GCS bucket removed) |
 
 ---
 
