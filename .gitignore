@@ -116,3 +116,9 @@ yua-image/
 arc/
 blog/
 notebooks/
+
+# 큰 파일
+*.gguf
+*.safetensors
+kaggle_data/
+train/kernel-metadata.json

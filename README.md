@@ -165,50 +165,64 @@ Tools: `tools/dl_maxtext_local.py` (download), `tools/export_hf_from_local.py` (
 
 ## Quick Start
 
-### Loading the Model
+YUA has exactly the Mixtral architecture (it was trained with MaxText's `mixtral` decoder block), so it is published in
+**standard Mixtral format** — plain `transformers`, vLLM, llama.cpp and Ollama load it with no custom code.
+`tools/test_mixtral_parity.py` checks YUA ↔ Mixtral logits on the real weights (max diff 1.7e-6, top-1 100%).
+
+> Mixtral-format and GGUF uploads to Hugging Face are pending. Until then, convert locally:
+> `yua export mixtral <YUA-HF dir> yua-mixtral` (the original repo below still loads with `trust_remote_code=True`).
+
+### transformers
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
-import torch
 
-model_name = "jungwon-ai/YUA-MoE-9.45B-step27500"
-tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=False)  # exact SentencePiece, no BOS
-model = AutoModelForCausalLM.from_pretrained(
-    model_name,
-    trust_remote_code=True,
-    torch_dtype=torch.bfloat16,
-    device_map="auto",
-)
+path = "yua-mixtral"   # or the Hugging Face repo once uploaded
+tok = AutoTokenizer.from_pretrained(path, use_fast=False)   # use_fast=False: exact SentencePiece normalization
+model = AutoModelForCausalLM.from_pretrained(path, dtype="auto", device_map="auto")
 
-# Generate
-prompt = "인공지능의 미래는"
-inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
-outputs = model.generate(
-    **inputs,
-    max_new_tokens=256,
-    temperature=0.7,
-    top_p=0.9,
-    do_sample=True,
-)
-print(tokenizer.decode(outputs[0], skip_special_tokens=True))
+msgs = [{"role": "user", "content": "인공지능의 미래는?"}]
+ids = tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt").to(model.device)
+out = model.generate(ids, max_new_tokens=256, do_sample=True, temperature=0.7, top_p=0.9,
+                     eos_token_id=[tok.eos_token_id, 2])
+print(tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True))
 ```
 
-### Multilingual Examples
+The base model (step 27,500) is not chat-tuned yet; chat-format fine-tuning is in progress (see *Self-Improvement*).
 
-```python
-prompts = {
-    "Korean":   "서울의 봄에 대해 설명해줘",
-    "English":  "Explain quantum computing simply",
-    "Japanese": "東京の観光スポットを教えて",
-    "Chinese":  "什么是人工智能",
-    "Code":     "def fibonacci(n):",
-}
+### `yua` command
 
-for lang, prompt in prompts.items():
-    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
-    out = model.generate(**inputs, max_new_tokens=128, temperature=0.7)
-    print(f"[{lang}] {tokenizer.decode(out[0], skip_special_tokens=True)}\n")
+```bash
+pip install -e .
+yua chat --model yua-mixtral                       # interactive chat
+yua eval --model yua-mixtral --data eval_math.jsonl  # math accuracy, answers graded by code
+yua export mixtral <YUA-HF dir> yua-mixtral
+yua export gguf yua-mixtral yua-q4_k_m.gguf --llama-cpp ~/llama.cpp --quant Q4_K_M
 ```
+
+### llama.cpp / Ollama (tested on CPU)
+
+```bash
+yua export gguf yua-mixtral yua-q4_k_m.gguf --llama-cpp ~/llama.cpp   # 6.0 GB
+./llama-cli -m yua-q4_k_m.gguf -cnv          # chat template is embedded in the GGUF
+```
+
+| GGUF | Size | Perplexity on held-out chat text | Speed (4 CPU cores) |
+|:---|:---|:---|:---|
+| Q8_0 | 10.3 GB | 28.22 | ~7 tok/s |
+| Q4_K_M | 6.0 GB | 28.55 (+1.2%) | faster |
+
+Notes on the conversion (`tools/hf_to_gguf_yua.py`, a thin wrapper around llama.cpp's converter):
+- The expert FFN size 5461 is not a multiple of 32/256, so llama.cpp could not quantize `w2`. The wrapper zero-pads the
+  experts to 5632 — exact (`silu(0)·0 = 0`; verified identical perplexity in f32).
+- `add_space_prefix = false`: SentencePiece adds no `▁` after special tokens, llama.cpp does by default.
+
+### Tokenizer caveat
+
+YUA's SentencePiece tokenizer uses `nmt_nfkc` normalization: text is NFKC-normalized and **newlines/tabs become
+spaces** — the model has never seen a newline token, so code comes out on one line. `transformers` (`use_fast=False`)
+does this automatically; llama.cpp does not, so normalize input first (`yua.text.normalize`). The chat template uses a
+space after the role (identical tokens to `\n` under the original tokenizer).
 
 ### Tool Calling
 
@@ -329,31 +343,36 @@ YUA MoE 9.45B supports LoRA, QLoRA, and full SFT fine-tuning. See the **[Fine-Tu
 
 ## Inference Options
 
-> Base-model weights (step 27,500) are on HuggingFace. vLLM/Ollama/GGUF below are not yet tested.
-
-### vLLM (planned)
-
-```python
-from vllm import LLM, SamplingParams
-
-llm = LLM(model="jungwon-ai/YUA-MoE-9.45B-step27500", trust_remote_code=True, dtype="bfloat16", tensor_parallel_size=1)
-params = SamplingParams(temperature=0.7, top_p=0.9, max_tokens=256)
-outputs = llm.generate(["인공지능의 미래는"], params)
-print(outputs[0].outputs[0].text)
-```
-
-### Ollama (planned)
+| Engine | Status |
+|:---|:---|
+| transformers (Mixtral format) | ✅ tested — logits match the original YUA code |
+| llama.cpp / GGUF | ✅ tested on CPU (see Quick Start) |
+| Ollama | uses the same GGUF (`FROM ./yua-q4_k_m.gguf`), not yet published |
+| vLLM | Mixtral is supported; use `--tokenizer-mode slow`. Not yet tested on GPU |
 
 ```bash
-ollama run yua-moe-9b
+vllm serve yua-mixtral --tokenizer-mode slow --dtype float16   # OpenAI-compatible server (untested)
 ```
 
-### llama.cpp / GGUF (planned)
+---
+
+## Self-Improvement (STaR) on free Kaggle GPUs
+
+`train/yua_rsi.py` — one script for Kaggle T4×2 (fp16 LoRA; measured max activation ~730, far below the fp16 limit):
+
+1. **SFT** — chat/code/math/translation data in the chat format above.
+2. **STaR rounds** — for problems that have *only a final answer* (no human solution), YUA samples K solutions,
+   code grades the final number (`yua/mathgrade.py`), only correct solutions are trained on, then re-evaluated.
+3. **Evaluation** — 250 held-out math problems (EN 150 / KO 100), deduplicated against all training data
+   (260 duplicates were removed).
+
+On start it self-checks: batched == single generation, its loss == the model's loss, training tokens == inference tokens
+== the original SentencePiece tokenizer; any mismatch stops the run before GPU time is spent.
 
 ```bash
-./llama-cli -m yua-moe-9b-Q4_K_M.gguf \
-    -p "서울의 봄에 대해 설명해줘" \
-    -n 256 --temp 0.7 --top-p 0.9
+python train/prep_data.py <sft_data dir> kaggle_data     # → train_sft / star_pool / eval_math + yuamath.py
+kaggle datasets create -p kaggle_data                     # private dataset
+kaggle kernels push -p train                              # copy kernel-metadata.example.json → kernel-metadata.json
 ```
 
 ---
@@ -399,30 +418,22 @@ graph LR
 
 ```
 yua/
-├── configs/             # Model & training configs
-│   ├── maxtext_yua_7b_moe.yml    # MoE training config
-│   ├── model_1b.yaml             # 1.3B architecture
-│   └── model_7b_growth.yaml      # 7B architecture
-├── scripts/
-│   ├── build_sft_data.py          # SFT data pipeline (HF streaming)
-│   ├── download_datasets_global.py # Data collection (45+ datasets)
-│   ├── stream_shard_gcs.py        # ArrayRecord conversion
-│   ├── convert_yua_to_maxtext.py  # PyTorch → MaxText converter
-│   └── expand_checkpoint.py       # Growth family expansion
-├── src/model/           # YUA model architecture (PyTorch + HF)
-│   ├── configuration_yua.py       # HF YuaConfig
-│   ├── modeling_yua.py            # HF YuaForCausalLM
-│   ├── yua_model.py               # Core model (PyTorch)
-│   └── moe.py                     # MoE routing + experts
-├── tools/               # Conversion & utilities
-│   ├── convert_maxtext_moe_to_hf.py  # MaxText → HF converter
-│   └── CONVERT_GUIDE.md
+├── yua/                     # `yua` command: chat · eval · export, chat format, math grader
+├── train/                   # Kaggle SFT + self-improvement (STaR) script, data prep
+├── src/model/               # original HF YUA format (configuration_yua.py, modeling_yua.py)
+├── tools/
+│   ├── export_mixtral.py        # YUA → standard Mixtral format
+│   ├── hf_to_gguf_yua.py        # Mixtral → GGUF (llama.cpp), zero-pad + tokenizer fix
+│   ├── test_mixtral_parity.py   # YUA ↔ Mixtral numerical parity + chat-template tokens
+│   ├── dl_maxtext_local.py      # MaxText checkpoint → local safetensors
+│   ├── export_hf_from_local.py  # → HF YUA format (q_proj ×8)
+│   ├── yua_eval_local.py        # CPU reference implementation (MaxText semantics)
+│   ├── test_hf_parity.py
+│   └── tokenizer/               # SentencePiece tokenizer build tools
+├── configs/                 # historical model configs
 ├── docs/
-│   ├── HANDOVER.md      # Full project state & history
-│   ├── MODEL_CARD.md    # HuggingFace model card
-│   └── AI_CHAMPION_DATA.md  # Competition data sheet
-└── data/
-    └── tokenizer/       # SentencePiece 128K vocab
+└── legacy/                  # earlier PyTorch engine & inference server — kept for reference,
+                             # NOT compatible with the released weights
 ```
 
 ---

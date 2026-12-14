@@ -1,27 +1,6 @@
-"""YUA 1.0 model architecture modules."""
+"""YUA 모델 (HF transformers 형식). 새로 쓰는 코드는 Mixtral 형식(tools/export_mixtral.py)을 권장."""
 
-from .config import YuaConfig
-from .embeddings import TokenEmbedding
-from .attention import CausalSelfAttention
-from .ffn import FeedForward
-from .transformer import RMSNorm, TransformerBlock
-from .mtp import MTPHead, MTPLoss
-from .moe import MoEFFN, TopKRouter, create_ffn
-from .matryoshka import MatryoshkaHead
-from .yua_model import YuaModel
+from .configuration_yua import YuaConfig
+from .modeling_yua import YuaForCausalLM, YuaModel
 
-__all__ = [
-    "YuaConfig",
-    "TokenEmbedding",
-    "CausalSelfAttention",
-    "FeedForward",
-    "RMSNorm",
-    "TransformerBlock",
-    "MTPHead",
-    "MTPLoss",
-    "MoEFFN",
-    "TopKRouter",
-    "create_ffn",
-    "MatryoshkaHead",
-    "YuaModel",
-]
+__all__ = ["YuaConfig", "YuaForCausalLM", "YuaModel"]

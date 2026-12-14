@@ -1,10 +1,10 @@
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "yua"
-version = "0.1.0"
+version = "0.2.0"
 description = "YUA — Multilingual MoE Language Model"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -27,16 +27,19 @@ classifiers = [
 dependencies = [
     "torch>=2.1.0",
     "sentencepiece>=0.2.0",
-    "pyyaml>=6.0",
+    "transformers>=4.45.0",
+    "protobuf",
 ]
 
+[project.scripts]
+yua = "yua.cli:main"
+
 [project.optional-dependencies]
-vision = [
-    "Pillow>=10.0.0",
-    "transformers>=4.40.0",
+train = [
+    "peft>=0.13",
 ]
 all = [
-    "yua[vision]",
+    "yua[train]",
 ]
 
 [project.urls]
@@ -44,4 +47,4 @@ Homepage = "https://github.com/yuaone/yua"
 Repository = "https://github.com/yuaone/yua"
 
 [tool.setuptools.packages.find]
-include = ["src*"]
+include = ["yua*", "src*"]
