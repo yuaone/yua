@@ -88,7 +88,8 @@ from transformers import AutoModelForCausalLM  # noqa: E402
 from peft import LoraConfig, PeftModel, get_peft_model  # noqa: E402
 
 if CFG["LOCAL_MODEL"]:
-    model = AutoModelForCausalLM.from_pretrained(PATH, trust_remote_code=True, torch_dtype=torch.float32)
+    _dt = torch.float16 if os.environ.get("YUA_LOCAL_FP16") else torch.float32   # 로컬에서도 Kaggle 처럼 fp16 시험
+    model = AutoModelForCausalLM.from_pretrained(PATH, trust_remote_code=True, torch_dtype=_dt)
 else:
     model = AutoModelForCausalLM.from_pretrained(
         PATH, trust_remote_code=True, torch_dtype=torch.float16, device_map="auto",

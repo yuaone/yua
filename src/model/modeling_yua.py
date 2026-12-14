@@ -73,8 +73,8 @@ class YuaRotaryEmbedding(nn.Module):
         # position_ids: (batch_size, seq_len) or (1, seq_len)
         inv = self.inv_freq_for(position_ids.device)
         freqs = position_ids.float().unsqueeze(-1) * inv  # (batch, seq, dim//2)
-        emb = torch.cat([freqs, freqs], dim=-1)  # (batch, seq, dim)
-        return emb.cos(), emb.sin()
+        emb = torch.cat([freqs, freqs], dim=-1)  # (batch, seq, dim) — 32비트로 정확히 계산한 뒤
+        return emb.cos().to(x.dtype), emb.sin().to(x.dtype)  # 모델 형식(fp16/bf16)에 맞춰 넘김
 
 
 def rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -470,7 +470,7 @@ class YuaForCausalLM(YuaPreTrainedModel):
 
         loss = None
         if labels is not None:
-            shift_logits = logits[..., :-1, :].contiguous()
+            shift_logits = logits[..., :-1, :].float().contiguous()   # fp16 에서 바로 하면 넘쳐 inf (실측)
             shift_labels = labels[..., 1:].contiguous()
             loss = F.cross_entropy(
                 shift_logits.view(-1, self.config.vocab_size),
