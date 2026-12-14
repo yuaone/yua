@@ -119,15 +119,15 @@ event("model_ready", trainable_M=round(ntrain / 1e6, 1), prev=bool(prev))
 # 표준 도구(HF slow 토크나이저·vLLM·chat_template)와 똑같이 숫자로 바꿔야 학습한 대로 돌아감.
 # 질문 부분 = 추론 때 chat_template 이 만드는 것과 글자 하나까지 같게(통째 변환),
 # 답 부분 = 'assistant\n' 뒤에 모델이 이어 쓰는 그대로(특수 토큰 뒤 → 앞 띄어쓰기 표시 없음).
-from transformers import LlamaTokenizer  # noqa: E402
-TK = LlamaTokenizer(os.path.join(PATH, "tokenizer.model"), legacy=False, add_bos_token=False, add_eos_token=False,
-                    add_prefix_space=True)   # 사전학습(sentencepiece 원본)과 같게: 글 맨 앞 '▁' 붙임
-TK.add_special_tokens({"additional_special_tokens": ["<|im_start|>", "<|im_end|>"]})
-assert TK.convert_tokens_to_ids(["<|im_start|>", "<|im_end|>"]) == [IM_S, IM_E]
+# transformers 버전과 무관하게 원본 sentencepiece 로 직접 (Kaggle 의 transformers 5.x 엔 sentencepiece 파일로
+# LlamaTokenizer 를 만드는 길이 없어짐 — 2026-12-14 실측 ValueError). 규칙: 통째 변환, 특수 토큰으로 시작하면
+# 맨 앞 외톨이 '▁' 제외 = HF slow(add_prefix_space) 와 대화 505개 전부 같음(실측).
+_BLANK = sp.PieceToId("▁")
 
 
 def enc(t):
-    return TK.encode(t, add_special_tokens=False)
+    ids = sp.Encode(t)
+    return ids[1:] if t.startswith("<|im_") and ids[:1] == [_BLANK] else ids
 
 
 def render(msgs, gen=False):
@@ -136,7 +136,7 @@ def render(msgs, gen=False):
 
 
 def enc_after_special(t):
-    ids = TK.encode("<|im_end|>" + t, add_special_tokens=False)
+    ids = enc("<|im_end|>" + t)
     return ids[ids.index(IM_E) + 1:]
 
 
@@ -374,17 +374,26 @@ def selftest():
         model.eval()
         ref = CAUSAL(input_ids=ids.to(DEV0), labels=ids.to(DEV0)).loss.float().item()
         mine, _ = mb_loss([(ids[0].tolist(), ids[0].tolist())])
+    # 위치 정보(RoPE) 정상인지: transformers 5.x 에서 버퍼가 쓰레기로 남아 꺼졌던 적 있음 (2026-12-14)
+    rot = BASE.layers[0].self_attn.rotary_emb
+    hd = rot.dim
+    want = 1.0 / (500000.0 ** (torch.arange(0, hd, 2, dtype=torch.float32) / hd))
+    cos, _ = rot(torch.zeros(1), torch.tensor([[1]], device=DEV0))
+    rope_ok = torch.allclose(cos[0, 0, :hd // 2].float().cpu(), want.cos(), atol=1e-3)
     q0 = "3 더하기 4는?"
     full, _ = build([{"role": "user", "content": q0}, {"role": "assistant", "content": "<think>3+4=7</think> Final answer: 7"}])
     prompt_ok = full[:len(chat_prompt(q0))] == chat_prompt(q0)
     orig_ok = all(enc(t) == enc_original(t) for t in
                   ["The capital of France is", "한국의 수도는\n서울", render([{"role": "user", "content": q0}], gen=True)])
-    event("selftest", prompt_matches_training=prompt_ok, same_as_pretrain_tokenizer=orig_ok, batch_equals_solo=f"{match}/{len(qs)}", loss_ref=round(ref, 4), loss_mine=round(float(mine), 4),
+    event("selftest", rope_ok=bool(rope_ok), prompt_matches_training=prompt_ok, same_as_pretrain_tokenizer=orig_ok, batch_equals_solo=f"{match}/{len(qs)}", loss_ref=round(ref, 4), loss_mine=round(float(mine), 4),
           samples=dict(zip(qs, one)))
     assert abs(ref - float(mine)) < 0.03, "손실 계산 불일치"
     assert match >= len(qs) - 1, "묶음 생성 ≠ 하나씩 생성"   # fp16 반올림으로 1개 정도는 갈릴 수 있음
     assert math.isfinite(ref), "손실 NaN (fp16 넘침?)"
     assert prompt_ok, "학습 앞부분 ≠ 추론 질문"
+    assert rope_ok, "위치 정보(RoPE) 고장"
+    if not CFG["LOCAL_MODEL"]:     # 진짜 모델이면 '프랑스 수도' 정도는 맞혀야 함 (깨진 변환·설정 잡기)
+        assert "Paris" in one[0], f"진짜 모델 출력 이상: {one[0]!r}"
     assert orig_ok, "토큰 변환이 사전학습 원본과 다름"
 
 

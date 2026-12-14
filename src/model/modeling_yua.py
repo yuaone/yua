@@ -59,12 +59,20 @@ class YuaRotaryEmbedding(nn.Module):
         super().__init__()
         self.dim = dim
         self.max_position_embeddings = max_position_embeddings
-        inv_freq = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.theta = float(theta)
+        self._inv = None
+        # inv_freq 를 버퍼로 두지 않음: transformers 5.x 는 모델을 meta 장치에서 만든 뒤 checkpoint 에 있는 것만 채워서
+        # non-persistent 버퍼가 쓰레기(거의 0)로 남음 → RoPE 가 꺼진 채로 돌아 위치를 모름 (2026-12-14 실측).
+
+    def inv_freq_for(self, device) -> torch.Tensor:
+        if self._inv is None or self._inv.device != device:
+            self._inv = 1.0 / (self.theta ** (torch.arange(0, self.dim, 2, dtype=torch.float32, device=device) / self.dim))
+        return self._inv
 
     def forward(self, x: torch.Tensor, position_ids: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         # position_ids: (batch_size, seq_len) or (1, seq_len)
-        freqs = position_ids.float().unsqueeze(-1) * self.inv_freq  # (batch, seq, dim//2)
+        inv = self.inv_freq_for(position_ids.device)
+        freqs = position_ids.float().unsqueeze(-1) * inv  # (batch, seq, dim//2)
         emb = torch.cat([freqs, freqs], dim=-1)  # (batch, seq, dim)
         return emb.cos(), emb.sin()
 
