@@ -382,7 +382,9 @@ LoRA adapters trained on the original YUA format are converted to Mixtral names 
 ```bash
 python train/prep_data.py <sft_data dir> kaggle_data     # → train_sft / star_pool / eval_math + yuamath.py
 kaggle datasets create -p kaggle_data                     # private dataset
-kaggle kernels push -p train                              # copy kernel-metadata.example.json → kernel-metadata.json
+# push as a *notebook* (kernel_type "notebook", machine_shape "Gpu"): in our tests script-type GPU kernels
+# pushed from the CLI sat in QUEUED for hours while the same code as a notebook started immediately.
+# The notebook is one cell: runpy.run_path("/kaggle/input/.../yua_rsi.py") with the code shipped in the dataset.
 ```
 
 ---
