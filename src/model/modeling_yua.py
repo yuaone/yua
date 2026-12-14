@@ -471,7 +471,7 @@ class YuaForCausalLM(YuaPreTrainedModel):
         loss = None
         if labels is not None:
             shift_logits = logits[..., :-1, :].float().contiguous()   # fp16 에서 바로 하면 넘쳐 inf (실측)
-            shift_labels = labels[..., 1:].contiguous()
+            shift_labels = labels[..., 1:].contiguous().to(shift_logits.device)   # GPU 여러 장: 출력 쪽으로
             loss = F.cross_entropy(
                 shift_logits.view(-1, self.config.vocab_size),
                 shift_labels.view(-1),
